@@ -5,6 +5,11 @@ on:
     paths-ignore:
     - '**.md'
   workflow_dispatch:
+    inputs:
+      reuse_audited_openblas:
+        description: Reuse the audited OpenBLAS bundle from fork run 45804946800
+        type: boolean
+        default: false
   push:
     tags:
     - 'v*'
@@ -151,6 +156,7 @@ jobs:
 
   fortran:
     name: OpenBLAS with Fortran LAPACK
+    if: github.event_name != 'workflow_dispatch' || github.repository != 'demrom/Python-aux' || !inputs.reuse_audited_openblas
     runs-on: macos-26
     timeout-minutes: 120
     steps:
@@ -257,8 +263,16 @@ jobs:
   science:
     name: Scientific Python packages for iOS
     needs: [build, fortran, gis]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && needs.gis.result == 'success' &&
+      (needs.fortran.result == 'success' ||
+      (needs.fortran.result == 'skipped' && github.event_name == 'workflow_dispatch' &&
+      github.repository == 'demrom/Python-aux' && inputs.reuse_audited_openblas))
     runs-on: macos-26
     timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
@@ -266,9 +280,26 @@ jobs:
       with:
         persist-credentials: false
     - uses: actions/download-artifact@v8
+      if: needs.fortran.result == 'success'
       with:
         name: openblas
         path: .build/science-inputs
+    - name: Download the audited OpenBLAS bundle
+      if: needs.fortran.result == 'skipped'
+      uses: actions/download-artifact@v8
+      with:
+        artifact-ids: '15117664742'
+        github-token: ${{ github.token }}
+        run-id: '45804946800'
+        skip-decompress: true
+        path: .build/audited-openblas
+    - name: Verify and unpack the audited OpenBLAS bundle
+      if: needs.fortran.result == 'skipped'
+      run: |
+        archives=(.build/audited-openblas/*)
+        test "${#archives[@]}" = 1 && test -f "${archives[0]}" || exit 1
+        printf '%s  %s\n' 107f7bd69ce4d439ac86acee5cca782d5b66a630a8e8a2e3c5cecbe9f45056cc "${archives[0]}" | shasum -a 256 -c -
+        unzip -q "${archives[0]}" -d .build/science-inputs
     - uses: actions/download-artifact@v8
       with:
         name: gis
