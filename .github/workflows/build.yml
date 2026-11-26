@@ -19,8 +19,10 @@ defaults:
 jobs:
   build:
     name: Building xcframeworks
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 120
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
     - uses: actions/checkout@v7
       with:
@@ -44,7 +46,7 @@ jobs:
         nice -n 15 bash build_libxslt.sh
         nice -n 15 bash build_fftw.sh iphoneos iphonesimulator-arm64 iphonesimulator-x86_64
 
-    - name: Link codec, XSLT and ZeroMQ consumers and run on arm64 Simulator
+    - name: Link codec, XSLT and ZeroMQ consumers and run on x86_64 Simulator
       run: |
         mkdir -p .build
         for arch in arm64 x86_64; do
@@ -73,9 +75,9 @@ jobs:
         trap 'xcrun simctl shutdown "$device"; xcrun simctl delete "$device"' EXIT
         xcrun simctl boot "$device"
         xcrun simctl bootstatus "$device" -b
-        xcrun simctl spawn "$device" "$PWD/.build/codecs-arm64"
-        xcrun simctl spawn "$device" "$PWD/.build/xslt-arm64"
-        xcrun simctl spawn "$device" "$PWD/.build/zmq-arm64"
+        xcrun simctl spawn "$device" "$PWD/.build/codecs-x86_64"
+        xcrun simctl spawn "$device" "$PWD/.build/xslt-x86_64"
+        xcrun simctl spawn "$device" "$PWD/.build/zmq-x86_64"
 
     - name: Package, verify slices and checksum
       run: |
@@ -382,7 +384,7 @@ jobs:
 
   gis:
     name: Building GIS frameworks
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -398,7 +400,7 @@ jobs:
         git submodule status GDAL geos libspatialindex
     - name: Build six GIS frameworks
       run: nice -n 15 bash build_gis.sh
-    - name: Link GIS consumers and run on arm64 Simulator
+    - name: Link GIS consumers and run on x86_64 Simulator
       run: |
         mkdir -p .build/gis-data
         tar -xzf proj-data.tar.gz -C .build/gis-data
@@ -416,7 +418,7 @@ jobs:
         trap 'xcrun simctl shutdown "$device"; xcrun simctl delete "$device"' EXIT
         xcrun simctl boot "$device"
         xcrun simctl bootstatus "$device" -b
-        xcrun simctl spawn "$device" "$PWD/.build/gis-test-arm64" "$PWD/.build/gis-data/proj"
+        xcrun simctl spawn "$device" "$PWD/.build/gis-test-x86_64" "$PWD/.build/gis-data/proj"
     - name: Audit GIS slices and checksum
       run: |
         for name in libgeos libgeos_c libproj libgdal libspatialindex libspatialindex_c; do
