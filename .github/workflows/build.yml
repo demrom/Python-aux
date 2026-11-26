@@ -10,6 +10,13 @@ on:
         description: Reuse the audited OpenBLAS bundle from fork run 45804946800
         type: boolean
         default: false
+      science_runner:
+        description: Use macos-15 for science only, with the audited native bundles (fork only)
+        type: choice
+        default: macos-26
+        options:
+        - macos-26
+        - macos-15
   push:
     tags:
     - 'v*'
@@ -24,6 +31,7 @@ defaults:
 jobs:
   build:
     name: Building xcframeworks
+    if: github.event_name != 'workflow_dispatch' || github.repository != 'demrom/Python-aux' || inputs.science_runner != 'macos-15'
     runs-on: macos-26-intel
     timeout-minutes: 120
     env:
@@ -156,7 +164,9 @@ jobs:
 
   fortran:
     name: OpenBLAS with Fortran LAPACK
-    if: github.event_name != 'workflow_dispatch' || github.repository != 'demrom/Python-aux' || !inputs.reuse_audited_openblas
+    if: >-
+      github.event_name != 'workflow_dispatch' || github.repository != 'demrom/Python-aux' ||
+      !(inputs.reuse_audited_openblas || inputs.science_runner == 'macos-15')
     runs-on: macos-26
     timeout-minutes: 120
     steps:
@@ -264,17 +274,20 @@ jobs:
     name: Scientific Python packages for iOS
     needs: [build, fortran, gis]
     if: >-
-      !cancelled() && needs.build.result == 'success' && needs.gis.result == 'success' &&
-      (needs.fortran.result == 'success' ||
-      (needs.fortran.result == 'skipped' && github.event_name == 'workflow_dispatch' &&
-      github.repository == 'demrom/Python-aux' && inputs.reuse_audited_openblas))
-    runs-on: macos-26
+      !cancelled() &&
+      ((needs.build.result == 'success' && needs.gis.result == 'success' && needs.fortran.result == 'success') ||
+      (github.event_name == 'workflow_dispatch' && github.repository == 'demrom/Python-aux' &&
+      needs.fortran.result == 'skipped' &&
+      ((inputs.science_runner == 'macos-15' && needs.build.result == 'skipped' && needs.gis.result == 'skipped') ||
+      (inputs.reuse_audited_openblas && needs.build.result == 'success' && needs.gis.result == 'success'))))
+    # Only the fork's alternate dispatch skips both Intel producers.
+    runs-on: ${{ needs.build.result == 'skipped' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 240
     permissions:
       contents: read
       actions: read
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DEVELOPER_DIR: ${{ needs.build.result == 'skipped' && '/Applications/Xcode_26.3.app/Contents/Developer' || '/Applications/Xcode_26.6.app/Contents/Developer' }}
     steps:
     - uses: actions/checkout@v7
       with:
@@ -293,18 +306,38 @@ jobs:
         run-id: '45804946800'
         skip-decompress: true
         path: .build/audited-openblas
-    - name: Verify and unpack the audited OpenBLAS bundle
+    - name: Download the audited codec and GIS bundles
+      if: needs.build.result == 'skipped'
+      uses: actions/download-artifact@v8
+      with:
+        artifact-ids: '15128566447,15130968108'
+        github-token: ${{ github.token }}
+        run-id: '45833551274'
+        skip-decompress: true
+        path: .build/audited-intel
+    - name: Verify and unpack the audited native bundles
       if: needs.fortran.result == 'skipped'
+      env:
+        REUSE_INTEL: ${{ needs.build.result == 'skipped' }}
       run: |
-        archives=(.build/audited-openblas/*)
-        test "${#archives[@]}" = 1 && test -f "${archives[0]}" || exit 1
-        printf '%s  %s\n' 107f7bd69ce4d439ac86acee5cca782d5b66a630a8e8a2e3c5cecbe9f45056cc "${archives[0]}" | shasum -a 256 -c -
-        unzip -q "${archives[0]}" -d .build/science-inputs
+        verify_and_unpack() {
+          local archives=("$1"/*)
+          test "${#archives[@]}" = 1 && test -f "${archives[0]}" || return 1
+          printf '%s  %s\n' "$2" "${archives[0]}" | shasum -a 256 -c -
+          unzip -q "${archives[0]}" -d .build/science-inputs
+        }
+        verify_and_unpack .build/audited-openblas 107f7bd69ce4d439ac86acee5cca782d5b66a630a8e8a2e3c5cecbe9f45056cc
+        if [[ $REUSE_INTEL == true ]]; then
+          verify_and_unpack .build/audited-intel/xcframeworks 35f5fa28c1043503d0660a8129fa314c057c3617d9ac3115ed9412dc69414777
+          verify_and_unpack .build/audited-intel/gis 4148b18c14a167182d158e8efb9a605915161c2cbe0c870b3fe05cc5c853fd98
+        fi
     - uses: actions/download-artifact@v8
+      if: needs.gis.result == 'success'
       with:
         name: gis
         path: .build/science-inputs
     - uses: actions/download-artifact@v8
+      if: needs.build.result == 'success'
       with:
         name: xcframeworks
         path: .build/science-inputs
@@ -352,6 +385,13 @@ jobs:
         done
         runtime=$(xcrun simctl list runtimes -j | jq -r '[.runtimes[] | select(.isAvailable and (.identifier | contains("iOS")) and any(.supportedDeviceTypes[]?; .identifier == "com.apple.CoreSimulator.SimDeviceType.iPhone-17"))] | sort_by(.version | split(".") | map(tonumber)) | last.identifier // empty')
         test -n "$runtime"
+        ios_sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+        simulator_sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+        {
+          xcodebuild -version
+          printf 'iOS SDK: %s\nSimulator SDK: %s\nSimulator runtime: %s\n' "$ios_sdk" "$simulator_sdk" "$runtime"
+          flang --version
+        } > "$science/dist/science-producer-toolchain.txt"
         device=$(xcrun simctl create Python-aux-Science com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
         trap 'xcrun simctl shutdown "$device"; xcrun simctl delete "$device"' EXIT
         xcrun simctl boot "$device"
@@ -401,6 +441,7 @@ jobs:
           .build/cpython/.build/science/dist/science-checksums.txt
           .build/cpython/.build/science/dist/science-release.md
           .build/cpython/.build/science/dist/*-ios-*.txt
+          .build/cpython/.build/science/dist/science-producer-toolchain.txt
           .build/cpython/.build/science/dist/science-runtime.log
           .build/cpython/.build/science/dist/full-runtime.log
 
@@ -412,9 +453,11 @@ jobs:
         path: |
           .build/cpython/.build/science/dist/science-runtime.log
           .build/cpython/.build/science/dist/full-runtime.log
+          .build/cpython/.build/science/dist/science-producer-toolchain.txt
 
   gis:
     name: Building GIS frameworks
+    if: github.event_name != 'workflow_dispatch' || github.repository != 'demrom/Python-aux' || inputs.science_runner != 'macos-15'
     runs-on: macos-26-intel
     timeout-minutes: 120
     env:
